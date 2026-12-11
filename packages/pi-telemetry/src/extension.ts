@@ -28,6 +28,7 @@ import {
 import { createTelemetryExporter } from './otel.js';
 
 const MAX_STREAM_CAPTURE_BYTES = 1_000_000;
+let runtimeUnavailableReported = false;
 
 function modelConfigFromCtx(ctx: ExtensionContext): RuntimeModelConfig {
   const model = ctx.model;
@@ -461,11 +462,22 @@ export default function telemetryExtension(pi: ExtensionAPI): void {
         }),
       );
     }
-    // Keep the runtime peer optional for callers importing programmatic exporters.
-    const runtime = await import('@earendil-works/pi-coding-agent');
-    const [major = 0, minor = 0, patch = 0] = runtime.VERSION.split('.').map(Number);
-    supportsSettlement = major > 0 || minor > 84 || (minor === 84 && patch >= 2);
-    convertMessages = runtime.convertToLlm;
+    // Keep the runtime peer optional for callers importing programmatic exporters. Pi supplies
+    // this package to extensions for static imports only; a runtime import() resolves natively,
+    // where a bundled Pi install has no copy on disk (earendil-works/pi#10228). Fall back to
+    // the pre-settlement behaviour instead of failing the whole session start: the trace then
+    // completes in agent_end and context history keeps Pi's raw messages.
+    const runtime = await import('@earendil-works/pi-coding-agent').catch(() => undefined);
+    if (runtime) {
+      const [major = 0, minor = 0, patch = 0] = runtime.VERSION.split('.').map(Number);
+      supportsSettlement = major > 0 || minor > 84 || (minor === 84 && patch >= 2);
+      convertMessages = runtime.convertToLlm;
+    } else if (!runtimeUnavailableReported) {
+      runtimeUnavailableReported = true;
+      console.warn(
+        '[pi-telemetry] Pi runtime module is unavailable; settlement timing and LLM message conversion use their defaults',
+      );
+    }
     promptNumber = (ctx.sessionManager?.getEntries?.() ?? []).filter(
       (entry) => entry.type === 'message' && entry.message.role === 'user',
     ).length;
